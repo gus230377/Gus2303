@@ -1,88 +1,62 @@
 import streamlit as st
-import json, base64, subprocess, tempfile, zipfile, io, shutil
+import subprocess,tempfile,asyncio,io,zipfile,re
 from pathlib import Path
-from openai import OpenAI
-from PIL import Image, ImageDraw, ImageFont
+from PIL import Image,ImageDraw,ImageFont,ImageOps
 import imageio_ffmpeg
-st.set_page_config(page_title='Gustavo AI Studio',page_icon='🎬',layout='centered')
-st.title('🎬 Gustavo AI Studio')
-st.caption('AI 쇼츠 제작기 · 한국어 / Español')
-with st.expander('API 연결 및 설정', expanded=True):
- key=st.text_input('OpenAI API key',type='password',help='API 사용료는 별도입니다. 신뢰할 수 있는 개인 서버에서만 입력하세요.')
- fontfile=st.file_uploader('사용자 글꼴 (선택)',type=['ttf','otf','ttc'])
-font_default=Path('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc')
-st.caption('실사 이미지 · 세로형 MP4 · 약 60초')
-topic=st.text_input('주제','AI 부업')
-count=st.number_input('주제 개수',1,3,3)
+import edge_tts
+st.set_page_config(page_title='Gustavo AI Studio V2',page_icon='🎬')
+st.title('🎬 Gustavo AI Studio V2')
+st.caption('무료 모드 · 한국어 / Español · 60초 MP4')
+st.info('무료 모드: 준비된 대본 또는 직접 입력한 대본 + 직접 올린 사진 + 온라인 무료 음성. OpenAI 키 불필요.')
+plans=[('AI로 상품 설명 만들기','Crear descripciones con IA',['판매할 상품 하나를 선택하세요.','상품의 특징과 실제 가격을 정리하세요.','무료 AI에 고객과 상품 정보를 입력하세요.','짧고 명확한 상품 설명을 요청하세요.','사실과 다른 내용이 없는지 확인하세요.','완성한 예시로 고객에게 서비스를 제안하세요.'],['Elegí un producto para vender.','Anotá sus características y su precio real.','Ingresá los datos del producto y del cliente en una IA gratuita.','Pedí una descripción breve y clara.','Revisá que no haya información falsa.','Usá el ejemplo para ofrecer tu servicio a clientes.']),('AI로 자막 서비스 시작하기','Ofrecer subtítulos con IA',['짧은 영상 하나를 준비하세요.','무료 자막 도구로 음성을 글로 바꾸세요.','이름과 숫자를 직접 확인하세요.','읽기 쉬운 자막으로 문장을 나누세요.','완성한 영상으로 작업 예시를 만드세요.','고객에게 작업 범위와 가격을 제안하세요.'],['Prepará un video corto.','Usá una herramienta gratuita para transcribir el audio.','Revisá los nombres y los números.','Dividí el texto en subtítulos fáciles de leer.','Prepará una muestra con el video terminado.','Ofrecé el servicio con un precio y alcance claros.']),('AI로 SNS 콘텐츠 기획하기','Planificar contenido con IA',['작은 가게의 고객층을 파악하세요.','자주 묻는 질문을 모아 보세요.','무료 AI로 게시물 아이디어를 정리하세요.','실제 상품 사진과 정확한 정보를 추가하세요.','일주일치 게시 일정을 작성하세요.','작업 예시를 보여주고 피드백을 받으세요.'],['Identificá al público de un pequeño negocio.','Reuní las preguntas frecuentes de sus clientes.','Organizá ideas de publicaciones con una IA gratuita.','Agregá fotos reales e información correcta.','Armá un calendario de publicaciones para una semana.','Mostrá tu trabajo y pedí comentarios.'])]
+count=st.number_input('주제 개수',1,3,1)
 langs=st.multiselect('언어',['한국어','Español'],default=['한국어','Español'])
-quality=st.selectbox('이미지 품질',['low','medium','high'])
-if not fontfile and not font_default.exists(): st.warning('서버에 한글 글꼴이 없습니다. 설정에서 글꼴을 선택하세요.')
-st.warning('실제 API 요금이 발생합니다. 주제 3개 × 이미지 6장 = 18장, 두 언어 음성 36개 요청. 자동 업로드는 지원하지 않습니다.')
+photos=st.file_uploader('실사 사진 (1~6장, 직접 촬영 또는 사용 허가 받은 사진)',type=['jpg','jpeg','png'],accept_multiple_files=True)
+entries=[]
+for i in range(count):
+ k,e,ks,es=plans[i]
+ with st.expander(f'영상 {i+1}: {k}',expanded=i==0):
+  a=st.text_area('한국어 대본 (6줄)', '\n'.join(ks),key=f'k{i}')
+  b=st.text_area('Español (6 líneas)', '\n'.join(es),key=f'e{i}')
+  entries.append((a.splitlines(),b.splitlines()))
 ff=imageio_ffmpeg.get_ffmpeg_exe()
 def run(*args):
- subprocess.run([ff,'-hide_banner','-loglevel','error','-y',*map(str,args)],check=True,capture_output=True)
-def audio_filter(path):
- import re
- info=subprocess.run([ff,'-hide_banner','-i',str(path)],capture_output=True,text=True).stderr
+ subprocess.run([ff,'-hide_banner','-loglevel','error','-y',*map(str,args)],check=True,capture_output=True,timeout=180)
+def filt(path):
+ info=subprocess.run([ff,'-i',str(path)],capture_output=True,text=True).stderr
  m=re.search(r'Duration: (\d+):(\d+):(\d+(?:\.\d+)?)',info)
  duration=sum(float(v)*f for v,f in zip(m.groups(),[3600,60,1])) if m else 0
- speed=max(1,duration/9.7)
- filters=[]
- while speed>2: filters.append('atempo=2'); speed/=2
- if speed>1: filters.append(f'atempo={speed:.5f}')
- return ','.join(filters+['apad'])
-def wrap(text,font,width,draw):
+ speed=max(1,duration/9.5); fs=[]
+ while speed>2: fs.append('atempo=2'); speed/=2
+ if speed>1: fs.append(f'atempo={speed:.5f}')
+ return ','.join(fs+['apad'])
+def still(photo,caption,out):
+ im=ImageOps.fit(Image.open(io.BytesIO(photo)).convert('RGB'),(720,1280)); d=ImageDraw.Draw(im)
+ f=ImageFont.truetype('/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc',38)
  lines=[]; line=''
- for c in text:
-  if draw.textlength(line+c,font=font)>width and line:
-   lines.append(line.strip()); line=c
+ for c in caption:
+  if d.textlength(line+c,font=f)>620 and line: lines.append(line); line=c
   else: line+=c
- if line: lines.append(line.strip())
- return '\n'.join(lines)
-def render(img,caption,fontpath,out):
- im=Image.open(img).convert('RGB'); w,h=im.size; target=9/16
- if w/h>target:
-  nw=int(h*target); im=im.crop(((w-nw)//2,0,(w+nw)//2,h))
- else:
-  nh=int(w/target); im=im.crop((0,(h-nh)//2,w,(h+nh)//2))
- im=im.resize((1080,1920)); d=ImageDraw.Draw(im); f=ImageFont.truetype(str(fontpath),58)
- s=wrap(caption,f,900,d); b=d.multiline_textbbox((0,0),s,font=f,spacing=12,stroke_width=2); height=b[3]-b[1]; y=1450-height//2
- d.rounded_rectangle((55,y-35,1025,y+height+45),radius=25,fill='black'); d.multiline_text((540,y),s,font=f,fill='white',anchor='ma',align='center',spacing=12,stroke_width=2,stroke_fill='black'); im.save(out)
-if st.button('영상 제작 시작',type='primary',disabled=not(key and (fontfile or font_default.exists()) and langs and topic.strip())):
+ lines.append(line); s='\n'.join(lines); h=d.multiline_textbbox((0,0),s,font=f,spacing=8)[3]; y=max(40,1000-h//2)
+ d.rectangle((20,y-15,700,min(1260,y+h+25)),fill='black'); d.multiline_text((360,y),s,font=f,anchor='ma',align='center',fill='white',spacing=8); im.save(out)
+async def speak(t,v,p):
+ await edge_tts.Communicate(t,v).save(str(p))
+if st.button('무료 영상 제작',type='primary',disabled=not(photos and langs)):
  st.session_state['results']=[]
  try:
-  client=OpenAI(api_key=key)
+  if any(len(x)!=6 or any(not t.strip() or len(t)>180 for t in x) for pair in entries for x in pair): raise ValueError('각 대본은 6줄, 한 줄 180자 이하로 입력하세요.')
   with tempfile.TemporaryDirectory() as tmp:
-   p=Path(tmp); font=font_default
-   if fontfile:
-    font=p/Path(fontfile.name).name; font.write_bytes(fontfile.getvalue())
-   for i in range(int(count)):
-    st.info(f'주제 {i+1}/{count} 제작 중')
-    prompt=f'''Create a distinct factual short video idea about {topic}, variation {i+1}. Return JSON object with title_ko,title_es,description_ko,description_es,scenes (exactly 6 objects with image_prompt,ko,es,caption_ko,caption_es). Each scene narration should last around 9 seconds, Korean about 35-45 characters, Spanish about 18-22 words. Captions shorter than narration, max 45 characters. Spanish natural Latin American. Image prompts photorealistic vertical editorial photography, no text. No invented earnings or guarantees. Previous titles: {st.session_state.get('titles',[])}'''
-    r=client.chat.completions.create(model='gpt-4o-mini',messages=[{'role':'user','content':prompt}],response_format={'type':'json_object'})
-    plan=json.loads(r.choices[0].message.content); scenes=plan['scenes']; assert len(scenes)==6,'Expected six scenes'
-    st.session_state.setdefault('titles',[]).append(plan['title_ko'])
-    for j,s in enumerate(scenes):
-     st.write(f'이미지 {j+1}/6')
-     res=client.images.generate(model='gpt-image-1',prompt=s['image_prompt'],size='1024x1536',quality=quality,n=1)
-     (p/f'image{j}.png').write_bytes(base64.b64decode(res.data[0].b64_json))
+   p=Path(tmp)
+   for i,pair in enumerate(entries):
     for lang in langs:
-     code='ko' if lang=='한국어' else 'es'; clips=[]
-     for j,s in enumerate(scenes):
-      audio=p/f'{code}{j}.mp3'; still=p/f'{code}{j}.png'; clip=p/f'{code}{j}.mp4'
-      with client.audio.speech.with_streaming_response.create(model='gpt-4o-mini-tts',voice='alloy',input=s[code],instructions='Speak naturally in Korean.' if code=='ko' else 'Speak in natural Argentine Spanish.') as response: response.stream_to_file(audio)
-      render(p/f'image{j}.png',s['caption_'+code],font,still)
-      run('-loop','1','-framerate','25','-i',still,'-i',audio,'-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-ar','48000','-af',audio_filter(audio),'-t','10',clip)
-      clips.append(clip)
-     listing=p/'concat.txt'; listing.write_text('\n'.join("file '"+x.name+"'" for x in clips))
-     out=p/f'video_{i+1}_{code}.mp4'; run('-f','concat','-safe','0','-i',listing,'-c','copy','-movflags','+faststart',out)
-     st.session_state['results'].append((out.name,out.read_bytes(),plan['title_'+code],plan['description_'+code]))
- except Exception as e: st.error(f'제작 중 오류: {e}')
-for name,data,title,desc in st.session_state.get('results',[]):
- st.subheader(title); st.video(data); st.write(desc); st.download_button('MP4 저장',data,file_name=name,mime='video/mp4',key=name)
-if st.session_state.get('results'):
- buf=io.BytesIO()
- with zipfile.ZipFile(buf,'w') as z:
-  for name,data,title,desc in st.session_state['results']:
-   z.writestr(name,data); z.writestr(name+'.txt',title+'\n'+desc+'\nAI-generated voice and visuals.')
- st.download_button('전체 ZIP 저장',buf.getvalue(),file_name='shorts.zip')
+     code='ko' if lang=='한국어' else 'es'; voice='ko-KR-SunHiNeural' if code=='ko' else 'es-AR-ElenaNeural'; clips=[]
+     for j,t in enumerate(pair[0 if code=='ko' else 1]):
+      st.write(f'{i+1} / {count} · {lang} · {j+1}/6')
+      a=p/'audio.mp3'; img=p/'still.png'; clip=p/f'clip{j}.mp4'
+      asyncio.run(speak(t,voice,a)); still(photos[j%len(photos)].getvalue(),t,img)
+      run('-loop','1','-framerate','24','-i',img,'-i',a,'-c:v','libx264','-preset','ultrafast','-pix_fmt','yuv420p','-c:a','aac','-ar','48000','-af',filt(a),'-t','10',clip); clips.append(clip)
+     listing=p/'concat.txt'; listing.write_text('\n'.join("file '"+x.name+"'" for x in clips)); out=p/f'video_{i+1}_{code}.mp4'; run('-f','concat','-safe','0','-i',listing,'-c','copy','-movflags','+faststart',out); st.session_state['results'].append((out.name,out.read_bytes()))
+ except Exception as e: st.error(f'제작 실패: {e}')
+for name,data in st.session_state.get('results',[]):
+ st.video(data); st.download_button('MP4 저장 '+name,data,file_name=name,mime='video/mp4',key=name)
+st.caption('온라인 음성 서비스는 비공식 연결이며 차단 또는 제한될 수 있습니다. 상업적 사용 전 음성 서비스 및 사진의 이용 조건을 확인하세요. 자동 업로드 및 자동 일일 실행은 지원하지 않습니다.')
