@@ -4,14 +4,30 @@ from pathlib import Path
 from PIL import Image,ImageDraw,ImageFont,ImageOps
 import imageio_ffmpeg
 import edge_tts
-st.set_page_config(page_title='Gustavo AI Studio V2',page_icon='🎬')
-st.title('🎬 Gustavo AI Studio V2')
+st.set_page_config(page_title='Gustavo AI Studio V3',page_icon='🎬')
+st.title('🎬 Gustavo AI Studio V3')
 st.caption('무료 모드 · 한국어 / Español · 60초 MP4')
 st.info('무료 모드: 준비된 대본 또는 직접 입력한 대본 + 직접 올린 사진 + 온라인 무료 음성. OpenAI 키 불필요.')
 plans=[('AI로 상품 설명 만들기','Crear descripciones con IA',['판매할 상품 하나를 선택하세요.','상품의 특징과 실제 가격을 정리하세요.','무료 AI에 고객과 상품 정보를 입력하세요.','짧고 명확한 상품 설명을 요청하세요.','사실과 다른 내용이 없는지 확인하세요.','완성한 예시로 고객에게 서비스를 제안하세요.'],['Elegí un producto para vender.','Anotá sus características y su precio real.','Ingresá los datos del producto y del cliente en una IA gratuita.','Pedí una descripción breve y clara.','Revisá que no haya información falsa.','Usá el ejemplo para ofrecer tu servicio a clientes.']),('AI로 자막 서비스 시작하기','Ofrecer subtítulos con IA',['짧은 영상 하나를 준비하세요.','무료 자막 도구로 음성을 글로 바꾸세요.','이름과 숫자를 직접 확인하세요.','읽기 쉬운 자막으로 문장을 나누세요.','완성한 영상으로 작업 예시를 만드세요.','고객에게 작업 범위와 가격을 제안하세요.'],['Prepará un video corto.','Usá una herramienta gratuita para transcribir el audio.','Revisá los nombres y los números.','Dividí el texto en subtítulos fáciles de leer.','Prepará una muestra con el video terminado.','Ofrecé el servicio con un precio y alcance claros.']),('AI로 SNS 콘텐츠 기획하기','Planificar contenido con IA',['작은 가게의 고객층을 파악하세요.','자주 묻는 질문을 모아 보세요.','무료 AI로 게시물 아이디어를 정리하세요.','실제 상품 사진과 정확한 정보를 추가하세요.','일주일치 게시 일정을 작성하세요.','작업 예시를 보여주고 피드백을 받으세요.'],['Identificá al público de un pequeño negocio.','Reuní las preguntas frecuentes de sus clientes.','Organizá ideas de publicaciones con una IA gratuita.','Agregá fotos reales e información correcta.','Armá un calendario de publicaciones para una semana.','Mostrá tu trabajo y pedí comentarios.'])]
 count=st.number_input('주제 개수',1,3,1)
 langs=st.multiselect('언어',['한국어','Español'],default=['한국어','Español'])
-photos=st.file_uploader('실사 사진 (1~6장, 직접 촬영 또는 사용 허가 받은 사진)',type=['jpg','jpeg','png'],accept_multiple_files=True)
+st.subheader('사진 등록')
+mode=st.radio('등록 방법',['파일 선택 (한 장씩)','카메라 촬영','사진 없이 테스트'])
+photos=[]
+if mode=='파일 선택 (한 장씩)':
+ n=st.number_input('사진 수',1,6,1,key='photo_count')
+ for i in range(n):
+  f=st.file_uploader(f'사진 {i+1}',key=f'photo_single_{i}',accept_multiple_files=False)
+  if f is not None:
+   try:
+    im=ImageOps.exif_transpose(Image.open(f)).convert('RGB'); im.thumbnail((1600,1600)); buf=io.BytesIO(); im.save(buf,format='JPEG'); photos.append(buf); st.image(im,width=160)
+   except Exception as e: st.error(f'사진을 읽을 수 없습니다. JPG 또는 PNG로 저장해 주세요: {e}')
+elif mode=='카메라 촬영':
+ f=st.camera_input('사진 찍기')
+ if f is not None: photos.append(f)
+else:
+ im=Image.new('RGB',(720,1280),(25,40,65)); buf=io.BytesIO(); im.save(buf,format='PNG'); photos.append(buf)
+st.write(f'등록된 사진: {len(photos)}장')
 entries=[]
 for i in range(count):
  k,e,ks,es=plans[i]
